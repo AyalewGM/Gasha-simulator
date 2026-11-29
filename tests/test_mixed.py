@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from collections import Counter, defaultdict
@@ -24,11 +25,12 @@ class MixedPublicTests(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
         cls.a = cls.root / "mixed"
-        cls.suite = generate_suite(cls.a, (11, 22, 33), "1" * 40)
+        cls.source_sha = os.environ.get("FIXTURE_SOURCE_SHA", "1" * 40)
+        cls.suite = generate_suite(cls.a, (11, 22, 33), cls.source_sha)
 
     def test_10k_reproducibility_and_manifest_hashes(self):
         b = self.root / "repeat"
-        self.assertEqual(self.suite, generate_suite(b, (11, 22, 33), "1" * 40))
+        self.assertEqual(self.suite, generate_suite(b, (11, 22, 33), self.source_sha))
         for path in self.a.rglob("*"):
             if path.is_file():
                 self.assertEqual(path.read_bytes(), (b / path.relative_to(self.a)).read_bytes())
@@ -58,7 +60,7 @@ class MixedPublicTests(unittest.TestCase):
                                      truth_count=700, background_count=7100))
         # Public aggregate digest evidence only; no raw records or seeds.
         print("PUBLIC MIXED FIXTURE:", json.dumps({
-            "counts": dict(total), "suite_sha256": sha(self.a / "suite.json"),
+            "counts": dict(total), "source_sha": self.source_sha, "suite_sha256": sha(self.a / "suite.json"),
             "manifest_sha256": {k: v["manifest_sha256"]
                                 for k, v in self.suite["cohorts"].items()}}, sort_keys=True))
 
