@@ -1,0 +1,128 @@
+"""Protected public-fixture equal-budget accounting; no fitting or bank metrics."""
+import math
+
+from .contract import _json, _uuid
+from .freeze_v2 import SPLITS, _hex, canonical, digest
+
+ARMS = ("baseline", "candidate")
+LABELS = ("confirmed_fraud", "confirmed_legitimate", "unknown")
+
+
+def _bound(raw, expected):
+    if type(raw) is not bytes or len(raw) > 32_000_000 or digest(raw) != _hex(expected):
+        raise ValueError("unbound artifact")
+    return _json(raw)
+
+
+def freeze_budget(frozen, expected_frozen_sha, split, scores, budget):
+    """Rank the entire shared universe before any truth is accepted.
+
+    Supplied scores must cover every eligible event. IDs break exact score ties
+    deterministically for this public control, never as predictors. No scores
+    are computed here and no claim of production-rule identity is made.
+    """
+    f = _bound(frozen, expected_frozen_sha)
+    if (f["version"] != "v2-pretruth-freeze/3"
+            or f["scope"] != "public fixture plumbing only; no fit"
+            or split not in SPLITS or set(scores) != set(ARMS)):
+        raise ValueError("unsupported budget input")
+    c = next(c for c in f["cohorts"] if c["split"] == split)
+    ids = {_uuid(r["event_id"]) for r in c["rows"]}
+    if len(ids) != len(c["rows"]) or type(budget) is not int or not 0 <= budget <= len(ids):
+        raise ValueError("invalid budget/universe")
+    arms = {}
+    for name in ARMS:
+        arm = scores[name]
+        if set(arm) != ids or any(type(v) not in (int, float) or not math.isfinite(v)
+                                  for v in arm.values()):
+            raise ValueError("incomplete or invalid score coverage")
+        ordered = sorted(ids, key=lambda k: (-arm[k], k))
+        selected = ordered[:budget]
+        boundary = arm[selected[-1]] if selected else None
+        tied = sorted(k for k in ids if boundary is not None and arm[k] == boundary)
+        arms[name] = dict(selected=selected, score_sha256=digest(canonical(arm)),
+                          boundary_ties=tied, boundary_selected=len(set(selected) & set(tied)))
+    raw = canonical(dict(version="public-equal-budget/1", split=split,
+                         frozen_sha256=expected_frozen_sha,
+                         manifest_sha256=c["manifest_sha256"],
+                         universe_sha256=digest(canonical(sorted(ids))),
+                         eligible=len(ids), budget=budget, arms=arms,
+                         tie_policy="descending score then ascending event UUID",
+                         scope="public fixture accounting only; no fit"))
+    return raw, digest(raw)
+
+
+def _ratio(n, d):
+    return n / d if d else None
+
+
+def account_budget(ranking, expected_ranking_sha, ledger, expected_ledger_sha):
+    """Join frozen selections to mature truth without changing alert budget."""
+    r = _bound(ranking, expected_ranking_sha)
+    t = _bound(ledger, expected_ledger_sha)
+    if (r["version"] != "public-equal-budget/1"
+            or r["scope"] != "public fixture accounting only; no fit"
+            or t["version"] != "public-truth-ledger/1"
+            or t["scope"] != "protected public fixture plumbing only; no fit"
+            or any(r[k] != t[k] for k in ("split", "frozen_sha256", "manifest_sha256", "eligible"))):
+        raise ValueError("ranking/truth mismatch")
+    rows = {_uuid(x["event_id"]): x for x in t["rows"]}
+    if (len(rows) != len(t["rows"]) or len(rows) != r["eligible"]
+            or digest(canonical(sorted(rows))) != r["universe_sha256"]
+            or any(x["label"] not in LABELS for x in rows.values())):
+        raise ValueError("truth universe mismatch")
+    counts = {label: sum(x["label"] == label for x in rows.values()) for label in LABELS}
+    if counts != t["counts"]:
+        raise ValueError("truth counts mismatch")
+    k = r["budget"]
+    arms, selected_by_arm = {}, {}
+    for name in ARMS:
+        arm = r["arms"][name]
+        selected = set(arm["selected"])
+        tied = set(arm["boundary_ties"])
+        if (len(selected) != len(arm["selected"]) or len(selected) != k
+                or not selected <= rows.keys() or not tied <= rows.keys()
+                or len(tied) != len(arm["boundary_ties"])
+                or len(selected & tied) != arm["boundary_selected"]):
+            raise ValueError("invalid selected universe or ties")
+        selected_by_arm[name] = selected
+        tp, fp, u = (sum(rows[e]["label"] == label for e in selected) for label in LABELS)
+        fn, tn = counts[LABELS[0]] - tp, counts[LABELS[1]] - fp
+        # Tie sensitivity of positive count at the boundary, not an interval
+        # for bank performance. All unknown selections still consume slots.
+        boundary_slots = arm["boundary_selected"]
+        tied_pos = sum(rows[e]["label"] == LABELS[0] for e in tied)
+        fixed_pos = sum(rows[e]["label"] == LABELS[0] for e in selected - tied)
+        families = {}
+        for row in rows.values():
+            family = row["scenario_id"]
+            if family is None or row["label"] != LABELS[0]:
+                continue
+            item = families.setdefault(family, (set(), set()))
+            episode = _uuid(row["episode_id"])
+            item[0].add(episode)
+            if row["event_id"] in selected:
+                item[1].add(episode)
+        arms[name] = dict(selected=k, tp=tp, fp=fp, tn=tn, fn=fn, unknown_selected=u,
+                          known_label_coverage=_ratio(tp+fp, k),
+                          conditional_known_precision=_ratio(tp, tp+fp),
+                          possible_operational_precision=[_ratio(tp,k), _ratio(tp+u,k)],
+                          recall=_ratio(tp,tp+fn), fpr=_ratio(fp,fp+tn),
+                          fnr=_ratio(fn,tp+fn), f1=_ratio(2*tp,2*tp+fp+fn),
+                          boundary_tie_count=len(tied), boundary_slots=boundary_slots,
+                          tie_positive_count_range=[
+                              fixed_pos+max(0,boundary_slots-(len(tied)-tied_pos)),
+                              fixed_pos+min(boundary_slots,tied_pos)],
+                          fraud_episodes_by_family={f: dict(eligible=len(all_e), detected=len(hit),
+                                                           recall=_ratio(len(hit),len(all_e)))
+                                                    for f,(all_e,hit) in families.items()})
+    a,b = (selected_by_arm[name] for name in ARMS)
+    paired = {label: dict(both=sum(rows[e]["label"] == label for e in a & b),
+                          baseline_only=sum(rows[e]["label"] == label for e in a - b),
+                          candidate_only=sum(rows[e]["label"] == label for e in b - a),
+                          neither=sum(rows[e]["label"] == label for e in rows.keys() - (a | b)))
+              for label in LABELS}
+    raw = canonical(dict(version="public-budget-accounting/1", ranking_sha256=expected_ranking_sha,
+                         truth_sha256=expected_ledger_sha, counts=counts, budget=k, arms=arms,
+                         paired=paired, scope="public fixture accounting only; no fit or bank metrics"))
+    return raw, digest(raw)
