@@ -122,7 +122,15 @@ def account_budget(ranking, expected_ranking_sha, ledger, expected_ledger_sha):
                           candidate_only=sum(rows[e]["label"] == label for e in b - a),
                           neither=sum(rows[e]["label"] == label for e in rows.keys() - (a | b)))
               for label in LABELS}
-    raw = canonical(dict(version="public-budget-accounting/1", ranking_sha256=expected_ranking_sha,
+    # Shared unknowns cancel: the same event cannot resolve differently by arm.
+    d = paired[LABELS[0]]["candidate_only"] - paired[LABELS[0]]["baseline_only"]
+    uc, ub = paired["unknown"]["candidate_only"], paired["unknown"]["baseline_only"]
+    raw = canonical(dict(version="public-budget-accounting/2", ranking_sha256=expected_ranking_sha,
                          truth_sha256=expected_ledger_sha, counts=counts, budget=k, arms=arms,
-                         paired=paired, scope="public fixture accounting only; no fit or bank metrics"))
+                         paired=paired,
+                         mature_known_metric_scope="recall, fpr, fnr, f1 and conditional precision use mature known labels only",
+                         candidate_minus_baseline_operational_precision_bounds=[
+                             _ratio(d-ub,k), _ratio(d+uc,k)],
+                         precision_bounds_kind="partial identification, not a confidence interval",
+                         scope="public fixture accounting only; no fit or bank metrics"))
     return raw, digest(raw)
