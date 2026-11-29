@@ -66,7 +66,8 @@ def cohort(root, seed, split, pairs, start, source_sha):
         # remaining pairs the amount ranges overlap; neither class owns
         # any exclusive multiplier or channel.
         if not matched:
-            multiplier = rng.randint(3, 8) if fraud else rng.randint(2, 7)
+            weights = (1, 1, 2, 3, 4, 4, 4) if fraud else (4, 4, 4, 3, 2, 1, 1)
+            multiplier = 4 if pair == 1 else rng.choices(range(2, 9), weights=weights, k=1)[0]
         # In ATO, both classes use an unfamiliar device/session. Both may
         # pay established or new beneficiaries; no device-change label proxy.
         target_credit = new if family == "APP-01" or pair % 3 == 0 else established
