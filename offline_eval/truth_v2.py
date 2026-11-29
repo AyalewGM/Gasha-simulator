@@ -12,10 +12,12 @@ from .freeze_v2 import (FEATURES, PUBLIC_VERSIONS, SPLITS, _hex, _rows,
 TRUTH = {"tenant_id", "dataset_id", "episode_id", "scenario_id", "label",
          "label_basis", "observed_at", "matures_at", "affected_event_ids",
          "subject_entity_id"}
-ROLES = {"APP-01": "debit_account_id", "ATO-01": "debit_account_id",
+ROLES = {"ATO-02": "debit_account_id",
+         "APP-01": "debit_account_id", "ATO-01": "debit_account_id",
          "MM-01": "debit_account_id", "MM-03": "debit_account_id",
          "MM-02": "credit_account_id", "APP-02": "credit_account_id"}
 FAMILIES = {
+    "offline-mixed-public-2.3.0": set(ROLES),
     "offline-episode-2.0.0": {"APP-01"},
     "offline-overlap-public-2.1.0": {"APP-01", "ATO-01"},
     "offline-flow-public-2.2.0": {"MM-01", "MM-02", "MM-03", "APP-02"},
