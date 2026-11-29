@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'gasha_simulator/**'
-      - 'tests/test_generator.py'
+      - 'tests/**'
       - '.github/workflows/fixture-tests.yml'
   push:
     branches: [main]
@@ -20,3 +20,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
+        env:
+          FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
