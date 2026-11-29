@@ -16,6 +16,8 @@ class ScoreMetricsTests(unittest.TestCase):
         result = _known_summary(scores,labels,False)
         self.assertAlmostEqual(result["average_precision_known"],7/12)
         self.assertEqual(result["unknown"],1)
+        self.assertEqual(result["known_cohort_prevalence"],.5)
+        self.assertEqual(result["constant_score_reference_ap"],.5)
         self.assertIsNone(result["probability_summary"])
         self.assertEqual(result,_known_summary(dict(reversed(list(scores.items()))),
                                                dict(reversed(list(labels.items()))),False))
