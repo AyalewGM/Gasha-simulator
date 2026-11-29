@@ -62,6 +62,8 @@ def _ids(items):
 
 
 PUBLIC_VERSIONS = {
+    "offline-mixed-public-2.3.0": {"events.jsonl", "groups.jsonl", "truth.jsonl",
+                                  "profiles.jsonl", "strata.jsonl", "journeys.jsonl"},
     "offline-episode-2.0.0": {"events.jsonl", "groups.jsonl", "truth.jsonl", "profiles.jsonl"},
     "offline-flow-public-2.2.0": {"events.jsonl", "groups.jsonl", "truth.jsonl",
                                   "profiles.jsonl", "strata.jsonl"},
