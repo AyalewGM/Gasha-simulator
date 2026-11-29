@@ -4,7 +4,8 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from offline_eval.freeze_v2 import FEATURES, SPLITS, canonical, digest, freeze
+from offline_eval.freeze_v2 import (FEATURES, SPLITS, canonical, digest, freeze,
+                                    freeze_projected, project_public_manifests)
 
 SHA = "a" * 40
 
@@ -130,6 +131,79 @@ class FreezeTests(unittest.TestCase):
         data["train"] = (m, e.replace(b'100', b'101', 1), g)
         with self.assertRaisesRegex(ValueError, "unbound input"):
             freeze(data, expected, SHA)
+
+
+
+class ProjectionTests(unittest.TestCase):
+    def projected(self, data=None, expected=None):
+        if data is None:
+            data, expected = fixtures()
+        projections = project_public_manifests(
+            {s: parts[0] for s, parts in data.items()}, expected, SHA)
+        return ({s: (projections[s], parts[1], parts[2]) for s, parts in data.items()},
+                {s: digest(raw) for s, raw in projections.items()})
+
+    def test_no_seed_or_protected_metadata_in_projection_or_freeze(self):
+        inputs, expected = self.projected()
+        raw, sha = freeze_projected(inputs, expected, SHA, "d"*40)
+        self.assertEqual(digest(raw), sha)
+        result = json.loads(raw)
+        self.assertEqual(result["evaluator_source_sha"], "d"*40)
+        for forbidden in (b'"seed"', b'"truth_sha256"', b'"truth.jsonl"',
+                          b'"profiles.jsonl"', b'"strata.jsonl"', b'"dataset_digest"',
+                          b'"sampling_design"', b'"scenario_id"'):
+            self.assertNotIn(forbidden, raw)
+            for parts in inputs.values():
+                self.assertNotIn(forbidden, parts[0])
+        for cohort in result["cohorts"]:
+            self.assertEqual(cohort["projection_sha256"], expected[cohort["split"]])
+
+    def test_full_manifest_not_accepted_even_if_rehashed(self):
+        data, expected = fixtures()
+        with self.assertRaises(ValueError):
+            freeze_projected(data, expected, SHA, "d"*40)
+
+    def test_rehashed_extra_metadata_rejected(self):
+        for key, value in (("seed", 3), ("sampling_design", {"label": 1}),
+                           ("truth_sha256", "b"*64)):
+            with self.subTest(key=key):
+                inputs, expected = self.projected()
+                p, e, g = inputs["test"]
+                obj = json.loads(p)
+                obj[key] = value
+                raw = canonical(obj)
+                inputs["test"] = (raw, e, g)
+                expected["test"] = digest(raw)
+                with self.assertRaises(ValueError):
+                    freeze_projected(inputs, expected, SHA, "d"*40)
+
+    def test_projection_digest_and_evaluator_sha_are_required(self):
+        inputs, expected = self.projected()
+        with self.assertRaisesRegex(ValueError, "invalid digest"):
+            freeze_projected(inputs, expected, SHA, "")
+        raw, sha = freeze_projected(inputs, expected, SHA, "d"*40)
+        self.assertNotEqual(sha, freeze_projected(inputs, expected, SHA, "e"*40)[1])
+        expected["test"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "unbound projection"):
+            freeze_projected(inputs, expected, SHA, "d"*40)
+
+    def test_overlap_manifest_protected_strata_not_projected(self):
+        data, expected = fixtures()
+        for split, (raw, events, groups) in list(data.items()):
+            obj = json.loads(raw)
+            obj["generator_version"] = "offline-overlap-public-2.1.0"
+            obj["sampling_design"] = {"public_fixture": True}
+            obj["files"]["strata.jsonl"] = {"sha256": "e"*64, "rows": 1}
+            obj["dataset_digest"] = digest(canonical(
+                dict(dataset_id=obj["dataset_id"], files=obj["files"])))
+            raw = canonical(obj)
+            data[split] = (raw, events, groups)
+            expected[split] = digest(raw)
+        inputs, hashes = self.projected(data, expected)
+        for parts in inputs.values():
+            self.assertNotIn(b"strata", parts[0])
+        result = json.loads(freeze_projected(inputs, hashes, SHA, "d"*40)[0])
+        self.assertEqual(sum(len(c["rows"]) for c in result["cohorts"]), 12)
 
 
 if __name__ == "__main__":
