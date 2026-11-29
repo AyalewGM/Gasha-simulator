@@ -223,7 +223,14 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
                     or entities & used_entities):
                 raise ValueError("cross-cohort or duplicate group identity")
             actual = set().union(*(events[key][3] for key in ids))
-            if entities != actual:
+            # Directional suites declare the full persistent group, including
+            # credit-only parties' customer/device/session IDs not present in
+            # payment rows. All observed identities must belong to the group;
+            # every declared identity (including dormant ones) remains subject
+            # to group and cross-cohort isolation. None become predictors.
+            full_group = suite_version in ("offline-flow-public-2.2.0",
+                                           "offline-mixed-public-2.3.0")
+            if not actual <= entities or (not full_group and entities != actual):
                 raise ValueError("group entities do not reconcile to events")
             for entity in entities:
                 if entity in entity_group and entity_group[entity] != group:
