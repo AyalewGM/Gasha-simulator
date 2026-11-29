@@ -40,6 +40,7 @@ class BudgetTests(unittest.TestCase):
             self.assertIsNone(arm["fpr"])
         self.assertEqual(r["arms"]["baseline"], r["arms"]["candidate"])
         self.assertEqual(r["paired"]["unknown"]["baseline_only"], 0)
+        self.assertEqual(r["candidate_minus_baseline_operational_precision_bounds"], [0,0])
 
     def test_missing_nonfinite_and_digest(self):
         scores = {name: dict.fromkeys(self.ids, 0) for name in ("baseline", "candidate")}
@@ -56,6 +57,27 @@ class BudgetTests(unittest.TestCase):
             account_budget(rank,h,self.ledger,"f"*64)
         r = json.loads(account_budget(rank,h,self.ledger,self.ledger_sha)[0])
         self.assertEqual(r["arms"]["baseline"]["possible_operational_precision"], [None,None])
+        self.assertEqual(r["candidate_minus_baseline_operational_precision_bounds"], [None,None])
+
+    def test_sharp_paired_bounds_with_discordant_unknowns(self):
+        from itertools import product
+        rows = json.loads(self.ledger)["rows"]
+        positive = next(r["event_id"] for r in rows if r["label"] == "confirmed_fraud")
+        u1,u2,u3 = [r["event_id"] for r in rows if r["label"] == "unknown"]
+        for a,b in (({u1,u2},{positive,u2}), ({positive,u2},{u1,u2}),
+                    ({u1,u2},{u2,u3}), ({u1,u2},{u1,u2})):
+            scores = {"baseline": {k: int(k in a) for k in self.ids},
+                      "candidate": {k: int(k in b) for k in self.ids}}
+            rank,h = freeze_budget(*self.args[:3], scores, 2)
+            result = json.loads(account_budget(rank,h,self.ledger,self.ledger_sha)[0])
+            # Exhaustively resolve each unknown once, shared across both arms.
+            possible = []
+            for bits in product((0,1),repeat=3):
+                labels = dict(zip((u1,u2,u3),bits))
+                labels[positive] = 1
+                possible.append((sum(labels[k] for k in b)-sum(labels[k] for k in a))/2)
+            self.assertEqual(result["candidate_minus_baseline_operational_precision_bounds"],
+                             [min(possible),max(possible)])
 
     def test_paired_attribution_and_episode_target_hits(self):
         truth = json.loads(self.ledger)
