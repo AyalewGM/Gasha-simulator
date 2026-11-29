@@ -30,6 +30,8 @@ def _known_summary(scores, labels, probabilities):
     out = dict(mature_positives=positives, mature_negatives=negatives,
                unknown=len(labels)-len(known),
                average_precision_known=ap,
+               known_cohort_prevalence=_ratio(positives, len(known)),
+               constant_score_reference_ap=_ratio(positives, len(known)) if positives and negatives else None,
                average_precision_convention="stepwise tie-group AP; null for single-class cohort",
                probability_summary=None)
     if probabilities:
