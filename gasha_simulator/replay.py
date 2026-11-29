@@ -91,7 +91,13 @@ def exercise(directory, faults=Faults()):
     attempt per failed delivery. Unacknowledged IDs remain observable.
     """
     dataset, events = load_events(directory)
-    original = [event["payload"]["event_id"] for event in events]
+    return exercise_ids(dataset, [event["payload"]["event_id"] for event in events], faults)
+
+
+def exercise_ids(dataset, original, faults=Faults()):
+    """Shared disconnected accounting; caller validates input first."""
+    if len(set(original)) != len(original):
+        raise ValueError("repeated original event ID")
     bank_accepted = frozenset(original)
     order = delivery_order(len(original), faults.reorder_every)
     received = set()
