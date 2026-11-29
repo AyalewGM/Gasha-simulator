@@ -111,6 +111,31 @@ class FreezeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "group entities"):
             freeze(*fixtures(mutate), SHA)
 
+    def test_directional_full_group_includes_dormant_identities(self):
+        def data_with_extra(cross=False, omit=False):
+            def mutate(split, m, events, groups):
+                if omit and split == "train":
+                    groups[0]["entity_ids"].pop()
+                groups[0]["entity_ids"].append(uid(9999 if cross else
+                    9000 + SPLITS.index(split)))
+            data, hashes = fixtures(mutate)
+            for split, (raw, e, g) in data.items():
+                m = json.loads(raw)
+                m["generator_version"] = "offline-flow-public-2.2.0"
+                m["files"]["strata.jsonl"] = dict(sha256="e"*64, rows=1)
+                m["dataset_digest"] = digest(canonical(dict(dataset_id=m["dataset_id"],
+                                                             files=m["files"])))
+                raw = canonical(m)
+                data[split] = (raw,e,g)
+                hashes[split] = digest(raw)
+            return data, hashes
+        raw, _ = freeze(*data_with_extra(), SHA)
+        self.assertEqual(len(json.loads(raw)["cohorts"]), 3)
+        with self.assertRaisesRegex(ValueError, "cross-cohort"):
+            freeze(*data_with_extra(cross=True), SHA)
+        with self.assertRaisesRegex(ValueError, "group entities"):
+            freeze(*data_with_extra(omit=True), SHA)
+
     def test_unassigned_context_rejected(self):
         def mutate(split, m, events, groups):
             if split == "train":
