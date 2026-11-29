@@ -3,13 +3,13 @@ on:
   pull_request:
     paths:
       - 'offline_eval/**'
-      - 'tests/test_offline_eval.py'
+      - 'tests/test_offline_eval*.py'
       - '.github/workflows/offline-eval-tests.yml'
   push:
     branches: [main]
     paths:
       - 'offline_eval/**'
-      - 'tests/test_offline_eval.py'
+      - 'tests/test_offline_eval*.py'
       - '.github/workflows/offline-eval-tests.yml'
 permissions:
   contents: read
