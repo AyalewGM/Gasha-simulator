@@ -74,6 +74,22 @@ def _counts(scores, labels, threshold, status):
                 selected=len(selected), unknown_selected=unknown)
 
 
+def _resolution(counts, cap):
+    """Finite known-negative resolution, not inferential or operational FPR."""
+    n = counts["known_negatives"]
+    return dict(max_fpr_bps=cap, known_negative_denominator=n,
+                attainable_false_positives=cap*n//10000 if n else None,
+                one_false_positive_rate=_ratio(1,n),
+                inferential_compliance="NOT_EVALUABLE",
+                inferential_reason="selected fictional known labels; independent representative negatives not established")
+
+
+def _selection_kind(choice):
+    if choice["status"] == "NOT_EVALUABLE":
+        return "NOT_EVALUABLE"
+    return "NO_ALERT_THRESHOLD" if choice["threshold"] is None else "NONEMPTY_VALIDATION_SELECTION"
+
+
 def _select(scores, labels, max_fpr_bps):
     pos = sum(y == LABELS[0] for y in labels.values())
     neg = sum(y == LABELS[1] for y in labels.values())
@@ -100,9 +116,11 @@ def select_validation(plan, expected_plan_sha, ranking, rank_sha, ledger,
     arms = {}
     for name in ARMS:
         choice = _select(scores[name], labels, p["max_fpr_bps"])
-        arms[name] = dict(**choice, validation_counts=_counts(
-            scores[name], labels, choice["threshold"], choice["status"]))
-    raw = canonical(dict(version="public-validation-operating-point/1", scope=SCOPE,
+        counts = _counts(scores[name], labels, choice["threshold"], choice["status"])
+        arms[name] = dict(**choice, validation_counts=counts,
+                          threshold_kind=_selection_kind(choice),
+                          validation_fpr_resolution=_resolution(counts, p["max_fpr_bps"]))
+    raw = canonical(dict(version="public-validation-operating-point/2", scope=SCOPE,
                          plan_sha256=expected_plan_sha, validation_ranking_sha256=rank_sha,
                          validation_ledger_sha256=ledger_sha,
                          validation_score_metrics_sha256=metrics_sha, arms=arms))
@@ -114,7 +132,7 @@ def evaluate_test(plan, expected_plan_sha, selection, selection_sha,
     p, labels, metrics_sha = _verified(plan, expected_plan_sha, "test",
                                       ranking, rank_sha, ledger, ledger_sha, scores)
     v = _bound(selection, selection_sha)
-    if (v["version"] != "public-validation-operating-point/1" or v["scope"] != SCOPE
+    if (v["version"] != "public-validation-operating-point/2" or v["scope"] != SCOPE
             or v["plan_sha256"] != expected_plan_sha or set(v["arms"]) != set(ARMS)):
         raise ValueError("selection/plan mismatch")
     arms = {}
@@ -126,9 +144,16 @@ def evaluate_test(plan, expected_plan_sha, selection, selection_sha,
         rate = counts["fpr_known"]
         # Test FPR is observed, not constrained or silently reoptimized.
         arms[name] = dict(threshold=choice["threshold"], counts=counts,
+                          threshold_kind=_selection_kind(choice),
+                          test_fpr_resolution=_resolution(counts, p["max_fpr_bps"]),
                           test_fpr_within_validation_cap=None if rate is None else
                           counts["fp"] * 10000 <= p["max_fpr_bps"] * counts["known_negatives"])
-    raw = canonical(dict(version="public-fixed-fpr-test/1", scope=SCOPE,
+    raw = canonical(dict(version="public-fixed-fpr-test/2", scope=SCOPE,
+                         comparator_scope="validation-selected empirical known-label FPR; not equal alert budget",
+                         test_selected_difference=(arms["candidate"]["counts"]["selected"] -
+                                                   arms["baseline"]["counts"]["selected"]
+                                                   if all(arms[a]["counts"]["selected"] is not None for a in ARMS)
+                                                   else None),
                          plan_sha256=expected_plan_sha, selection_sha256=selection_sha,
                          test_ranking_sha256=rank_sha, test_ledger_sha256=ledger_sha,
                          test_score_metrics_sha256=metrics_sha, arms=arms))
