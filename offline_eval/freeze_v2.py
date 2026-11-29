@@ -61,46 +61,120 @@ def _ids(items):
     return result
 
 
-def freeze(cohorts, expected_manifest_digests, expected_source_sha):
-    """Freeze canonical bytes and SHA256 before any separate truth access.
+PUBLIC_VERSIONS = {
+    "offline-episode-2.0.0": {"events.jsonl", "groups.jsonl", "truth.jsonl", "profiles.jsonl"},
+    "offline-overlap-public-2.1.0": {"events.jsonl", "groups.jsonl", "truth.jsonl",
+                                     "profiles.jsonl", "strata.jsonl"},
+}
+PROJECTION = {"version", "schema", "generator_version", "scenario_version", "data_class",
+              "tenant_id", "split", "source_sha", "dataset_id", "manifest_sha256",
+              "observation_window", "truth_join_not_before", "currency_minor_units",
+              "files"}
 
-    cohorts[split] = (manifest_bytes, event_bytes, group_bytes).
-    expected_manifest_digests and expected_source_sha must come from the
-    trusted runner, not from the untrusted fixture. The returned bytes include
-    group and event keys as join metadata, never as numeric predictors.
-    Only the current settled USD payment slice is accepted; other telemetry,
-    reversals and statuses need an explicit future contract.
+
+def project_public_manifests(manifests, expected_manifest_digests, expected_source_sha):
+    """Runner-side public fixture adapter. Never run in a feature identity.
+
+    Full manifests and seeds remain with the caller. This is format plumbing,
+    not proof of isolated identities, private randomness or authorized origin.
+    The caller must independently bind the output projection digests.
     """
     _hex(expected_source_sha, 40)
-    if set(cohorts) != set(SPLITS) or set(expected_manifest_digests) != set(SPLITS):
+    if set(manifests) != set(SPLITS) or set(expected_manifest_digests) != set(SPLITS):
         raise ValueError("three explicit cohorts required")
-    used_seeds, used_datasets = set(), set()
+    seeds, datasets = set(), set()
+    projected = {}
+    for split in SPLITS:
+        raw, expected = manifests[split], _hex(expected_manifest_digests[split])
+        if type(raw) is not bytes or len(raw) > 65536 or digest(raw) != expected:
+            raise ValueError("unbound manifest")
+        m = _json(raw)
+        version = m["generator_version"]
+        if (version not in PUBLIC_VERSIONS or
+                (m["schema"], m["scenario_version"], m["data_class"], m["tenant_id"],
+                 m["split"], m["source_sha"]) != (
+                     "fictional-episode-events/2.0", "po-198-2026-11-29",
+                     "fictional_synthetic_only", "synthetic-lab", split, expected_source_sha)):
+            raise ValueError("unsupported fixture identity")
+        dataset, seed = _hex(m["dataset_id"]), m["seed"]
+        if (type(seed) is not int or not 0 <= seed < 2**63
+                or seed in seeds or dataset in datasets):
+            raise ValueError("seed/dataset overlap")
+        seeds.add(seed)
+        datasets.add(dataset)
+        files = _object(m["files"], PUBLIC_VERSIONS[version])
+        if digest(canonical(dict(dataset_id=dataset, files=files))) != m["dataset_digest"]:
+            raise ValueError("dataset digest mismatch")
+        projection = {k: m[k] for k in PROJECTION - {"version", "manifest_sha256", "files"}}
+        projection.update(version="public-feature-projection/1", manifest_sha256=expected,
+                          files={name: files[name] for name in ("events.jsonl", "groups.jsonl")})
+        # No extra nested keys in the visible metadata.
+        _object(projection["observation_window"], {"start", "end_exclusive"})
+        if projection["currency_minor_units"] != {"USD": 2}:
+            raise ValueError("unsupported currency")
+        for meta in projection["files"].values():
+            _object(meta, {"sha256", "rows"})
+            _hex(meta["sha256"])
+            if type(meta["rows"]) is not int or not 1 <= meta["rows"] <= 10000:
+                raise ValueError("invalid projection row count")
+        projected[split] = canonical(projection)
+    return projected
+
+
+def freeze(cohorts, expected_manifest_digests, expected_source_sha):
+    """Legacy PUBLIC fixture convenience wrapper; not an isolated feature API.
+
+    Only for author tests; full manifests are in the same process. No fitting.
+    """
+    projections = project_public_manifests(
+        {split: parts[0] for split, parts in cohorts.items()},
+        expected_manifest_digests, expected_source_sha)
+    projected = {split: (projections[split], parts[1], parts[2])
+                 for split, parts in cohorts.items()}
+    return _freeze_projected(projected, {s: digest(p) for s, p in projections.items()},
+                             expected_source_sha, None)
+
+
+def freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
+                     evaluator_source_sha):
+    """Feature-only API: projection/event/group bytes, never full manifests.
+
+    Expected projection digests and both source SHAs are supplied independently
+    by the runner. The public fixture remains reconstructible and not fit-ready.
+    """
+    _hex(evaluator_source_sha, 40)
+    return _freeze_projected(cohorts, expected_projection_digests,
+                             expected_source_sha, evaluator_source_sha)
+
+
+def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
+                      evaluator_source_sha):
+    _hex(expected_source_sha, 40)
+    if set(cohorts) != set(SPLITS) or set(expected_projection_digests) != set(SPLITS):
+        raise ValueError("three explicit cohorts required")
+    used_datasets = set()
     used_events, used_groups, used_episodes, used_entities = set(), set(), set(), set()
     previous_end = None
     result = []
     for split in SPLITS:
-        manifest, event_raw, group_raw = cohorts[split]
-        expected = _hex(expected_manifest_digests[split])
-        if (type(manifest) is not bytes or len(manifest) > 65536
-                or digest(manifest) != expected):
-            raise ValueError("unbound manifest")
-        m = _json(manifest)
-        if (m["schema"], m["generator_version"], m["scenario_version"],
-            m["data_class"], m["tenant_id"], m["split"], m["source_sha"]) != (
-                "fictional-episode-events/2.0", "offline-episode-2.0.0",
+        projection, event_raw, group_raw = cohorts[split]
+        expected = _hex(expected_projection_digests[split])
+        if (type(projection) is not bytes or len(projection) > 65536
+                or digest(projection) != expected):
+            raise ValueError("unbound projection")
+        m = _object(_json(projection), PROJECTION)
+        if (m["version"], m["schema"], m["scenario_version"], m["data_class"],
+            m["tenant_id"], m["split"], m["source_sha"]) != (
+                "public-feature-projection/1", "fictional-episode-events/2.0",
                 "po-198-2026-11-29", "fictional_synthetic_only", "synthetic-lab",
-                split, expected_source_sha):
-            raise ValueError("unsupported fixture identity")
-        dataset, seed = _hex(m["dataset_id"]), m["seed"]
-        if (type(seed) is not int or not 0 <= seed < 2**63
-                or seed in used_seeds or dataset in used_datasets):
-            raise ValueError("seed/dataset overlap")
-        used_seeds.add(seed)
+                split, expected_source_sha) or m["generator_version"] not in PUBLIC_VERSIONS:
+            raise ValueError("unsupported projection identity")
+        dataset = _hex(m["dataset_id"])
+        manifest_sha = _hex(m["manifest_sha256"])
+        if dataset in used_datasets:
+            raise ValueError("dataset overlap")
         used_datasets.add(dataset)
-        files = _object(m["files"], {"events.jsonl", "groups.jsonl",
-                                     "truth.jsonl", "profiles.jsonl"})
-        if digest(canonical(dict(dataset_id=dataset, files=files))) != m["dataset_digest"]:
-            raise ValueError("dataset digest mismatch")
+        files = _object(m["files"], {"events.jsonl", "groups.jsonl"})
         window = _object(m["observation_window"], {"start", "end_exclusive"})
         start, end = _time(window["start"]), _time(window["end_exclusive"])
         if (not start < end or (previous_end is not None and start < previous_end)
@@ -169,11 +243,12 @@ def freeze(cohorts, expected_manifest_digests, expected_source_sha):
                              event_time=e["event_time"], available_at=e["available_at"],
                              values=values))
             history[account].append((e["credit_account_id"], occurred, available))
-        result.append(dict(split=split, dataset_id=dataset, seed=seed,
-                           manifest_sha256=expected, dataset_digest=m["dataset_digest"],
+        result.append(dict(split=split, dataset_id=dataset,
+                           manifest_sha256=manifest_sha, projection_sha256=expected,
                            cutoff=end.isoformat(), truth_join_not_before=m["truth_join_not_before"],
-                           truth_sha256=_hex(files["truth.jsonl"]["sha256"]), rows=rows))
-    frozen = canonical(dict(version="v2-pretruth-freeze/1", source_sha=expected_source_sha,
+                           rows=rows))
+    frozen = canonical(dict(version="v2-pretruth-freeze/2", source_sha=expected_source_sha,
+                            evaluator_source_sha=evaluator_source_sha,
                             feature_names=FEATURES, cohorts=result,
-                            scope="APP-01 partial plumbing; no fit"))
+                            scope="public fixture plumbing only; no fit"))
     return frozen, digest(frozen)
