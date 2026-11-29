@@ -63,6 +63,8 @@ def _ids(items):
 
 PUBLIC_VERSIONS = {
     "offline-episode-2.0.0": {"events.jsonl", "groups.jsonl", "truth.jsonl", "profiles.jsonl"},
+    "offline-flow-public-2.2.0": {"events.jsonl", "groups.jsonl", "truth.jsonl",
+                                  "profiles.jsonl", "strata.jsonl"},
     "offline-overlap-public-2.1.0": {"events.jsonl", "groups.jsonl", "truth.jsonl",
                                      "profiles.jsonl", "strata.jsonl"},
 }
@@ -84,6 +86,7 @@ def project_public_manifests(manifests, expected_manifest_digests, expected_sour
         raise ValueError("three explicit cohorts required")
     seeds, datasets = set(), set()
     projected = {}
+    suite_version = None
     for split in SPLITS:
         raw, expected = manifests[split], _hex(expected_manifest_digests[split])
         if type(raw) is not bytes or len(raw) > 65536 or digest(raw) != expected:
@@ -96,6 +99,9 @@ def project_public_manifests(manifests, expected_manifest_digests, expected_sour
                      "fictional-episode-events/2.0", "po-198-2026-11-29",
                      "fictional_synthetic_only", "synthetic-lab", split, expected_source_sha)):
             raise ValueError("unsupported fixture identity")
+        if suite_version is not None and version != suite_version:
+            raise ValueError("mixed suite regime")
+        suite_version = version
         dataset, seed = _hex(m["dataset_id"]), m["seed"]
         if (type(seed) is not int or not 0 <= seed < 2**63
                 or seed in seeds or dataset in datasets):
@@ -155,6 +161,7 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
     used_datasets = set()
     used_events, used_groups, used_episodes, used_entities = set(), set(), set(), set()
     previous_end = None
+    suite_version = None
     result = []
     for split in SPLITS:
         projection, event_raw, group_raw = cohorts[split]
@@ -169,6 +176,9 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
                 "po-198-2026-11-29", "fictional_synthetic_only", "synthetic-lab",
                 split, expected_source_sha) or m["generator_version"] not in PUBLIC_VERSIONS:
             raise ValueError("unsupported projection identity")
+        if suite_version is not None and m["generator_version"] != suite_version:
+            raise ValueError("mixed suite regime")
+        suite_version = m["generator_version"]
         dataset = _hex(m["dataset_id"])
         manifest_sha = _hex(m["manifest_sha256"])
         if dataset in used_datasets:
@@ -244,10 +254,11 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
                              values=values))
             history[account].append((e["credit_account_id"], occurred, available))
         result.append(dict(split=split, dataset_id=dataset,
+                           generator_version=suite_version,
                            manifest_sha256=manifest_sha, projection_sha256=expected,
                            cutoff=end.isoformat(), truth_join_not_before=m["truth_join_not_before"],
                            rows=rows))
-    frozen = canonical(dict(version="v2-pretruth-freeze/2", source_sha=expected_source_sha,
+    frozen = canonical(dict(version="v2-pretruth-freeze/3", source_sha=expected_source_sha,
                             evaluator_source_sha=evaluator_source_sha,
                             feature_names=FEATURES, cohorts=result,
                             scope="public fixture plumbing only; no fit"))
