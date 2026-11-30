@@ -4,8 +4,13 @@ The existing 10k mixed fixture and pinned evaluation contract are unchanged.
 A batch is a collection of independent 10k suites, not a merged dataset,
 new scenario, or larger train/test benchmark. Each suite has the existing
 30-day-per-split chronology and distinct public seeds; each shard is generated
-sequentially. The batch index is written last, binds individual suite hashes,
-source SHA and aggregate counts, and remains in the protected generation root.
+sequentially. The version 1.1 batch index is published last, after internal canonical metadata,
+file hashes, row counts and shard summaries are reconciled and synced. A synced
+private pending file is linked atomically to the final name without overwrite;
+interrupted writes are not a completion record. The index binds individual suite
+hashes, source SHA and aggregate counts and remains in the protected generation
+root. This is local generation integrity, not authenticated origin or a trusted
+external batch reader. Power-loss recovery on other filesystems is untested.
 Do not hand it to replay, scoring, fitting, or an analyst.
 
 ```sh
@@ -13,9 +18,12 @@ python -m gasha_simulator.scale --output /tmp/new-public-batch --base-seed 100 -
 ```
 
 Run only in a disposable fictional-only environment, with a new output path.
-The CLI allows up to 10 shards (100k events requested); automated regression
-exercises two shards twice, verifies hashes and disjoint group/entity/event
-identities, and checks incomplete/invalid batches. Larger requested sizes are
-not measured throughput or demonstrated installed capacity. No cross-shard
+The CLI allows up to 10 shards (100k events); automated regression exercises two
+shards twice, verifies hashes and disjoint group/entity/event identities, and
+checks incomplete/invalid batches, partial index writes and corrupt shards.
+The Linux CI stress step requests ten independent shards once, reports aggregate
+counts, digest, elapsed time, peak process RSS and logical output bytes; these
+are generation diagnostics only when the step actually passes, not throughput
+of the installed fraud platform or an independent benchmark. No cross-shard
 ordering, single 10k-customer population, 1M events, eighth scenario, network
 replay, or benchmark fitting is claimed. Existing Security and PO gates apply.

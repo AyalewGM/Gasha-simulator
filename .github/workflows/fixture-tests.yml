@@ -29,3 +29,14 @@ jobs:
         run: sudo --preserve-env=FIXTURE_SOURCE_SHA /usr/bin/python3 scripts/check_public_replay_isolation.py
         env:
           FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bounded 100k public generation resource diagnostic
+        timeout-minutes: 10
+        env:
+          FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          /usr/bin/time -f 'PUBLIC SCALE elapsed_seconds=%e peak_rss_kib=%M' python -m gasha_simulator.scale --output "$scratch/batch" --base-seed 100 --shards 10 --source-sha "$FIXTURE_SOURCE_SHA"
+          printf 'PUBLIC SCALE logical_output_bytes='
+          du -sb "$scratch/batch" | cut -f1

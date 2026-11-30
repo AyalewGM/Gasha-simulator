@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gasha_simulator.scale import generate_batch
+from gasha_simulator.scale import generate_batch, _publish_index
+from gasha_simulator.mixed import generate_suite
 
 
 def sha(path):
@@ -67,6 +68,42 @@ class PublicScaleTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     generate_batch(interrupted, 0, 2, "1" * 40)
             self.assertFalse((interrupted / "batch.json").exists())
+
+    def test_mid_index_write_never_exposes_final_and_no_replace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def partial(stream, batch):
+                stream.write(b'{"version":')
+                stream.flush()
+                self.assertFalse((root / "batch.json").exists())
+                raise OSError("injected partial index write")
+            with patch("gasha_simulator.scale._write_index", side_effect=partial):
+                with self.assertRaises(OSError):
+                    _publish_index(root, {"version": "test"})
+            self.assertFalse((root / "batch.json").exists())
+            self.assertFalse((root / ".batch.json.pending").exists())
+            _publish_index(root, {"version": "test"})
+            original = (root / "batch.json").read_bytes()
+            with self.assertRaises(FileExistsError):
+                _publish_index(root, {"version": "replacement"})
+            self.assertEqual((root / "batch.json").read_bytes(), original)
+
+    def test_corrupt_shard_rejected_before_index_publication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, corrupt in (
+                ("rows", lambda p: (p / "train/events.jsonl").open("ab")),
+                ("metadata", lambda p: (p / "suite.json").open("ab")),
+            ):
+                def broken(folder, seeds, source):
+                    suite = generate_suite(folder, seeds, source)
+                    with corrupt(folder) as stream:
+                        stream.write(b"{}\n")
+                    return suite
+                with patch("gasha_simulator.scale.generate_suite", side_effect=broken):
+                    with self.assertRaises(ValueError):
+                        generate_batch(root / name, 100, 1, "1" * 40)
+                self.assertFalse((root / name / "batch.json").exists())
 
 
 if __name__ == "__main__":
