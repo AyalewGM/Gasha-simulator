@@ -6,7 +6,7 @@ independent attestation; this module does not authorize fitting or publication.
 import random
 from collections import defaultdict
 
-from .budget import ARMS, _bound, account_budget
+from .budget import ARMS, FAMILY_UC, _bound, account_budget
 from .contract import _object, _uuid
 from .freeze_v2 import _hex, _rows, canonical, digest
 from .truth_v2 import FAMILIES
@@ -122,7 +122,7 @@ def account_uncertainty(frozen, frozen_sha, ranking, ranking_sha, ledger,
         return tuple(out)
 
     units = defaultdict(list)
-    immature = False
+    immature_families = set()
     for pair in sorted(pairs):
         members = pairs[pair]
         if len(members) != 2 or len({(f,s) for _,f,s in members}) != 1:
@@ -130,7 +130,7 @@ def account_uncertainty(frozen, frozen_sha, ranking, ranking_sha, ledger,
         ids = [e for e,_,_ in members]
         labels = {targets[e]["label"] for e in ids}
         if "unknown" in labels:
-            immature = True
+            immature_families.add(members[0][1])
         elif labels != {"confirmed_fraud", "confirmed_legitimate"}:
             raise ValueError("pair lacks opposite mature labels")
         _, family, stratum = members[0]
@@ -143,7 +143,7 @@ def account_uncertainty(frozen, frozen_sha, ranking, ranking_sha, ledger,
     required = {(family,s) for family in FAMILIES[VERSION] for s in STRATA}
     required.add(("background","unlabeled"))
     counts = {"/".join(key): len(units[key]) for key in sorted(units)}
-    supported = set(units) == required and all(len(v) >= 2 for v in units.values()) and not immature
+    supported = set(units) == required and all(len(v) >= 2 for v in units.values()) and not immature_families
     all_units = [u for key in sorted(units) for u in units[key]]
     def metrics(total):
         p,n,dp,dn,events,alerts,unknown = total
@@ -152,26 +152,58 @@ def account_uncertainty(frozen, frozen_sha, ranking, ranking_sha, ledger,
     names = ("known_recall_delta", "known_fpr_delta", "alert_rate_delta",
              "unknown_alert_rate_delta")
     observed = metrics([sum(x[i] for x in all_units) for i in range(7)])
+    # Every reported slice uses the same draws as the pooled diagnostic.
+    # Subgroup intervals cover mature recall/FPR only, not subgroup workload.
+    # Incomplete pairs, missing strata and singleton strata block inference
+    # for their affected family and UC, even if a point difference exists.
+    slices = {f: {f} for f in FAMILY_UC}
+    slices.update({uc: {f for f in FAMILY_UC if FAMILY_UC[f] == uc}
+                   for uc in set(FAMILY_UC.values())})
+    slice_keys = {name: [(f, s) for f in sorted(families) for s in sorted(STRATA)]
+                  for name, families in slices.items()}
+    slice_support = {name: not (families & immature_families)
+                     and all(len(units.get(key, ())) >= 2 for key in slice_keys[name])
+                     for name, families in slices.items()}
+
+    def combine(parts):
+        parts = list(parts)
+        return [sum(x[i] for x in parts) for i in range(7)]
+
     draws = [[] for _ in names]
-    if supported:
+    slice_draws = {name: [[], []] for name in slices}
+    if supported or any(slice_support.values()):
         rng = random.Random(seed)
         for _ in range(replicates):
-            total = [0]*7
+            totals = {}
             for key in sorted(units):
                 pool = units[key]
-                for _ in pool:
-                    unit = pool[rng.randrange(len(pool))]
-                    for i,v in enumerate(unit):
-                        total[i] += v
-            for values,value in zip(draws,metrics(total)):
-                if value is not None:
-                    values.append(value)
-    reports = {}
-    for name, point, values in zip(names, observed, draws):
-        interval = _interval(values) if len(values) == replicates else None
-        reports[name] = dict(observed=point, interval=interval,
-                             status="PUBLIC_CONDITIONAL_DIAGNOSTIC" if interval is not None else "NOT_EVALUABLE")
-    result = dict(version="public-matched-fixed-selection-bootstrap/1",
+                totals[key] = combine(pool[rng.randrange(len(pool))] for _ in pool)
+            if supported:
+                for values, value in zip(draws, metrics(combine(totals.values()))):
+                    if value is not None:
+                        values.append(value)
+            for name, keys in slice_keys.items():
+                if slice_support[name]:
+                    for values, value in zip(slice_draws[name], metrics(combine(totals[k] for k in keys))[:2]):
+                        if value is not None:
+                            values.append(value)
+
+    def report_metrics(metric_names, points, samples):
+        reports = {}
+        for name, point, values in zip(metric_names, points, samples):
+            interval = _interval(values) if len(values) == replicates else None
+            reports[name] = dict(observed=point, interval=interval,
+                                 status="PUBLIC_CONDITIONAL_DIAGNOSTIC" if interval is not None else "NOT_EVALUABLE")
+        return reports
+
+    reports = report_metrics(names, observed, draws)
+    subgroup = {}
+    for name, keys in slice_keys.items():
+        points = metrics(combine(unit for key in keys for unit in units.get(key, ())))[:2]
+        subgroup[name] = dict(
+            support_status="SUPPORTED_PUBLIC_DESIGN" if slice_support[name] else "NOT_EVALUABLE",
+            metrics=report_metrics(names[:2], points, slice_draws[name]))
+    result = dict(version="public-matched-fixed-selection-bootstrap/2",
                   frozen_sha256=frozen_sha, ranking_sha256=ranking_sha,
                   ledger_sha256=ledger_sha, manifest_sha256=manifest_sha,
                   strata_sha256=digest(strata), units_by_stratum=counts,
@@ -180,6 +212,9 @@ def account_uncertainty(frozen, frozen_sha, ranking, ranking_sha, ledger,
                   support_status="SUPPORTED_PUBLIC_DESIGN" if supported else "NOT_EVALUABLE",
                   estimand="candidate minus baseline fixed-selection rates; no reranking or replicate equal budget",
                   scope="public fixture conditional resampling only; no population inference or fit",
-                  metrics=reports)
+                  metrics=reports,
+                  subgroup_scope="mature target recall/FPR only; marginal intervals, no multiplicity adjustment",
+                  by_family={f: subgroup[f] for f in sorted(FAMILY_UC)},
+                  by_uc={uc: subgroup[uc] for uc in sorted(set(FAMILY_UC.values()))})
     raw = canonical(result)
     return raw, digest(raw)

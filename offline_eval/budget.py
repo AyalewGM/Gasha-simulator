@@ -63,7 +63,7 @@ FAMILY_UC = {"ATO-01": "UC-01", "ATO-02": "UC-01",
              "APP-01": "UC-03", "APP-02": "UC-03"}
 
 
-def _target_slice(positives, negatives, selections):
+def _target_slice(positives, negatives, unresolved, selections):
     """Confusion and paired deltas on mature targets at the original global K."""
     arms = {}
     for name in ARMS:
@@ -87,30 +87,40 @@ def _target_slice(positives, negatives, selections):
                    arms["baseline"][key] is not None else None)
              for key in ("recall", "fpr", "fnr", "conditional_known_precision", "f1")}
     # These are descriptive paired point differences, not sampling inference.
-    return dict(mature_positives=len(positives), mature_negatives=len(negatives),
+    known = len(positives) + len(negatives)
+    total = known + len(unresolved)
+    return dict(declared_targets=total, unresolved_targets=len(unresolved),
+                known_target_coverage=_ratio(known, total),
+                mature_positives=len(positives), mature_negatives=len(negatives),
                 arms=arms, paired=paired, candidate_minus_baseline=delta,
                 uncertainty_status="NOT_EVALUABLE")
 
 
 def _target_breakdown(rows, selections):
-    families = {family: (set(), set()) for family in FAMILY_UC}
+    families = {family: (set(), set(), set()) for family in FAMILY_UC}
+    unknown_context = 0
     for event, row in rows.items():
         family, label = row["scenario_id"], row["label"]
-        if family is not None and family not in FAMILY_UC:
-            raise ValueError("unrecognized protected scenario")
-        if label == "unknown":
-            continue
         if family is None:
-            raise ValueError("mature target missing protected scenario")
+            if label != "unknown":
+                raise ValueError("mature target missing protected scenario")
+            unknown_context += 1
+            continue
+        if family not in FAMILY_UC:
+            raise ValueError("unrecognized protected scenario")
         families[family][LABELS.index(label)].add(event)
-    ucs = {uc: (set(), set()) for uc in sorted(set(FAMILY_UC.values()))}
-    for family, (positives, negatives) in families.items():
-        ucs[FAMILY_UC[family]][0].update(positives)
-        ucs[FAMILY_UC[family]][1].update(negatives)
+    ucs = {uc: (set(), set(), set()) for uc in sorted(set(FAMILY_UC.values()))}
+    for family, buckets in families.items():
+        for dest, source in zip(ucs[FAMILY_UC[family]], buckets):
+            dest.update(source)
+    unknown_targets = sum(len(buckets[2]) for buckets in families.values())
+    if unknown_targets + unknown_context != sum(r["label"] == "unknown" for r in rows.values()):
+        raise ValueError("unknown target/context reconciliation failed")
     return dict(
         by_family={f: _target_slice(*ids, selections) for f, ids in families.items()},
         by_uc={uc: _target_slice(*ids, selections) for uc, ids in ucs.items()},
-        scope="mature target events only; original global K; unknown/context workload global only",
+        unknown_targets=unknown_targets, unknown_context=unknown_context,
+        scope="mature accuracy and declared target coverage; original global K; unknown/context workload global only",
         uncertainty_scope="descriptive paired differences only; subgroup intervals not computed")
 
 
@@ -183,7 +193,7 @@ def account_budget(ranking, expected_ranking_sha, ledger, expected_ledger_sha):
     # Shared unknowns cancel: the same event cannot resolve differently by arm.
     d = paired[LABELS[0]]["candidate_only"] - paired[LABELS[0]]["baseline_only"]
     uc, ub = paired["unknown"]["candidate_only"], paired["unknown"]["baseline_only"]
-    raw = canonical(dict(version="public-budget-accounting/3", ranking_sha256=expected_ranking_sha,
+    raw = canonical(dict(version="public-budget-accounting/4", ranking_sha256=expected_ranking_sha,
                          truth_sha256=expected_ledger_sha, counts=counts, budget=k, arms=arms,
                          paired=paired, target_breakdown=_target_breakdown(rows, selected_by_arm),
                          mature_known_metric_scope="recall, fpr, fnr, f1 and conditional precision use mature known labels only",

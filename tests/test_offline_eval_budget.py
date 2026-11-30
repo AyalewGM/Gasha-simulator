@@ -138,6 +138,10 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual((missing["mature_positives"],missing["mature_negatives"]),(0,0))
         self.assertIsNone(missing["candidate_minus_baseline"]["recall"])
         self.assertIsNone(missing["arms"]["baseline"]["fpr"])
+        self.assertEqual(missing["known_target_coverage"], 0)
+        self.assertEqual(missing["unresolved_targets"], 1)
+        self.assertIsNone(breakdown["by_family"]["APP-02"]["known_target_coverage"])
+        self.assertEqual((breakdown["unknown_targets"], breakdown["unknown_context"]), (1,1))
         # Unknown targets cannot inflate family denominators. Even rehashed
         # missing or invented mature family metadata must fail closed.
         for family in (None,"INVENTED"):
@@ -146,6 +150,53 @@ class BudgetTests(unittest.TestCase):
             changed = canonical(changed)
             with self.assertRaises(ValueError):
                 account_budget(ranking,rh,changed,digest(changed))
+
+
+    def test_subgroup_maturity_coverage_distinguishes_equal_known_metrics(self):
+        # Fraud Intelligence #7266834941: unresolved targets do not become
+        # negatives and cannot vanish into the unknown context denominator.
+        from uuid import UUID
+        f = json.loads(self.args[0])
+        cohort = f["cohorts"][-1]
+        rows = []
+        for i, (family, label) in enumerate(
+                [(family, label) for family in ("ATO-01", "MM-01")
+                 for label in ("confirmed_fraud", "confirmed_legitimate")]
+                + [("ATO-01", "unknown")]*9 + [("MM-01", "unknown")]*9
+                + [(None, "unknown")]):
+            key = str(UUID(int=i+1))
+            rows.append(dict(event_id=key, episode_id=key, scenario_id=family, label=label))
+        cohort["rows"] = [dict(event_id=r["event_id"]) for r in rows]
+        frozen = canonical(f)
+        fh = digest(frozen)
+        scores = {r["event_id"]: int(r["label"] == "confirmed_fraud") for r in rows}
+        ranking, rh = freeze_budget(frozen, fh, "test", dict(baseline=scores,candidate=scores), 2)
+        ledger = json.loads(self.ledger)
+        ledger.update(frozen_sha256=fh, eligible=len(rows), rows=rows,
+                      counts=dict(confirmed_fraud=2, confirmed_legitimate=2, unknown=19))
+        def account():
+            raw = canonical(ledger)
+            return json.loads(account_budget(ranking,rh,raw,digest(raw))[0])
+        first = account()
+        for row in rows[4:13]:
+            row["scenario_id"] = "MM-01"
+        second = account()
+        self.assertEqual(first["counts"], second["counts"])
+        self.assertEqual(first["arms"], second["arms"])
+        for level, a, b in (("by_family","ATO-01","MM-01"), ("by_uc","UC-01","UC-02")):
+            old = first["target_breakdown"][level]
+            new = second["target_breakdown"][level]
+            self.assertEqual(old[a]["known_target_coverage"], 2/11)
+            self.assertEqual(old[b]["known_target_coverage"], 2/11)
+            self.assertEqual(new[a]["known_target_coverage"], 1)
+            self.assertEqual(new[b]["known_target_coverage"], 2/20)
+            for key in (a,b):
+                self.assertEqual(old[key]["arms"],new[key]["arms"])
+            self.assertEqual(sum(x["declared_targets"] for x in new.values()),22)
+            self.assertEqual(sum(x["unresolved_targets"] for x in new.values()),18)
+        self.assertEqual(second["target_breakdown"]["unknown_targets"],18)
+        self.assertEqual(second["target_breakdown"]["unknown_context"],1)
+        self.assertIsNone(second["target_breakdown"]["by_uc"]["UC-03"]["known_target_coverage"])
 
 
 @unittest.skipUnless(os.environ.get("PUBLIC_GENERATOR_SHA"), "pinned cross-PR generator required")
@@ -193,6 +244,13 @@ class CrossPRPublicTests(unittest.TestCase):
                     slices = report["target_breakdown"][level].values()
                     self.assertEqual(sum(x["mature_positives"] for x in slices),positives)
                     self.assertEqual(sum(x["mature_negatives"] for x in slices),positives)
+                    self.assertEqual(sum(x["declared_targets"] for x in slices),2*positives)
+                    self.assertEqual(sum(x["unresolved_targets"] for x in slices),0)
+                    self.assertTrue(all(x["known_target_coverage"] == 1 for x in slices))
+                self.assertEqual(report["target_breakdown"]["unknown_targets"],0)
+                self.assertEqual(report["target_breakdown"]["unknown_context"],expected-2*positives)
+                for level in ("by_family", "by_uc"):
+                    slices = report["target_breakdown"][level].values()
                     for name in ("baseline","candidate"):
                         for metric in ("tp","fp","tn","fn"):
                             self.assertEqual(sum(x["arms"][name][metric] for x in slices),
@@ -215,6 +273,13 @@ class CrossPRPublicTests(unittest.TestCase):
                 (report["arms"]["candidate"]["tp"]-report["arms"]["baseline"]["tp"])/70)
             self.assertEqual(u["metrics"]["known_fpr_delta"]["observed"],
                 (report["arms"]["candidate"]["fp"]-report["arms"]["baseline"]["fp"])/70)
+            for level in ("by_family","by_uc"):
+                for name, item in u[level].items():
+                    self.assertEqual(item["support_status"],"SUPPORTED_PUBLIC_DESIGN")
+                    target = report["target_breakdown"][level][name]
+                    for metric, key in (("known_recall_delta","recall"),("known_fpr_delta","fpr")):
+                        self.assertAlmostEqual(item["metrics"][metric]["observed"],
+                            target["candidate_minus_baseline"][key])
             self.assertNotIn("pair_id",raw.decode())
             self.assertNotIn("episode_id",raw.decode())
             with self.assertRaises(ValueError):
@@ -228,6 +293,28 @@ class CrossPRPublicTests(unittest.TestCase):
                 ledger,lsha,manifests["test"],MANIFESTS["test"],strata,replicates=200)[0])
             self.assertTrue(all(v["observed"] == 0 and v["interval"] is None
                 and v["status"] == "NOT_EVALUABLE" for v in same["metrics"].values()))
+            for level in ("by_family","by_uc"):
+                self.assertTrue(all(v["observed"] == 0 and v["interval"] is None
+                    for item in same[level].values() for v in item["metrics"].values()))
+            # An immature target blocks its family and UC, not unrelated
+            # mature families; global intervals remain unsupported.
+            changed = json.loads(ledger)
+            target = next(row for row in changed["rows"] if row["label"] == "confirmed_fraud")
+            family = target["scenario_id"]
+            from offline_eval.budget import FAMILY_UC
+            target["label"] = "unknown"
+            changed["counts"]["confirmed_fraud"] -= 1
+            changed["counts"]["unknown"] += 1
+            changed = canonical(changed)
+            partial = json.loads(account_uncertainty(frozen,fsha,ranking,rsha,
+                changed,digest(changed),manifests["test"],MANIFESTS["test"],
+                strata,replicates=200)[0])
+            self.assertEqual(partial["support_status"],"NOT_EVALUABLE")
+            self.assertEqual(partial["by_family"][family]["support_status"],"NOT_EVALUABLE")
+            self.assertEqual(partial["by_uc"][FAMILY_UC[family]]["support_status"],"NOT_EVALUABLE")
+            self.assertTrue(all(item["support_status"] == "SUPPORTED_PUBLIC_DESIGN"
+                for name,item in partial["by_family"].items() if name != family))
+            self.assertTrue(all(v["interval"] is None for v in partial["by_family"][family]["metrics"].values()))
             # Rehash a malformed public test manifest and every dependent
             # artifact to ensure semantic validation is not just a hash check.
             def rebound(stratum_rows):
