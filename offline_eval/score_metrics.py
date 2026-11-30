@@ -74,6 +74,23 @@ def account_scores(ranking, expected_ranking_sha, ledger, expected_ledger_sha,
                                              for v in arm.values())
                 or digest(canonical(arm)) != r["arms"][name]["score_sha256"]):
             raise ValueError("scores do not match frozen digest or universe")
+        # A score digest alone does not prove that the selected IDs or
+        # boundary metadata were derived from those scores. Reconstruct the
+        # declared deterministic ranking before combining score and budget
+        # metrics, including the whole tied block and its allocated slots.
+        ranked = r["arms"][name]
+        k = r["budget"]
+        if (type(k) is not int or not 0 <= k <= len(arm)
+                or r["tie_policy"] != "descending score then ascending event UUID"):
+            raise ValueError("invalid frozen ranking policy")
+        expected = sorted(arm, key=lambda key: (-arm[key], key))[:k]
+        boundary = arm[expected[-1]] if expected else None
+        tied = sorted(key for key, score in arm.items()
+                      if boundary is not None and score == boundary)
+        if (ranked["selected"] != expected
+                or ranked["boundary_ties"] != tied
+                or ranked["boundary_selected"] != len(set(expected) & set(tied))):
+            raise ValueError("frozen ranking disagrees with score order or boundary")
         arms[name] = _known_summary(arm, labels, name in probability_arms)
     raw = canonical(dict(version="public-known-score-accounting/1",
                          ranking_sha256=expected_ranking_sha,

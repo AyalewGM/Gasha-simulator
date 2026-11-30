@@ -2,7 +2,8 @@
 import json
 import unittest
 
-from offline_eval.budget import freeze_budget
+from offline_eval.budget import account_budget, freeze_budget
+from offline_eval.freeze_v2 import canonical, digest
 from offline_eval.score_metrics import _known_summary, account_scores
 from offline_eval.truth_v2 import account_truth
 from test_offline_eval_truth_v2 import inputs
@@ -54,6 +55,53 @@ class ScoreMetricsTests(unittest.TestCase):
             account_scores(rank,h,ledger,lsha,scores)
         with self.assertRaises(ValueError):
             account_scores(rank,h,ledger,lsha,scores,("unexpected",))
+
+
+    def test_rehashed_ranking_must_match_scores_and_ties(self):
+        args = inputs()
+        ids = sorted(r["event_id"] for r in
+                     json.loads(args[0])["cohorts"][-1]["rows"])
+        scores = {a: dict.fromkeys(ids, .5) for a in ("baseline", "candidate")}
+        rank, h = freeze_budget(*args[:3], scores, 2)
+        ledger, lsha = account_truth(*args)
+        account_scores(rank, h, ledger, lsha, scores)
+        # Construct internally rehashed but semantically inconsistent artifacts.
+        # The budget-only consumer has no raw scores and cannot check these.
+        for mutation in ("selection", "order", "boundary", "policy"):
+            with self.subTest(mutation=mutation):
+                changed = json.loads(rank)
+                arm = changed["arms"]["candidate"]
+                if mutation == "selection":
+                    arm["selected"] = ids[-2:]
+                elif mutation == "order":
+                    arm["selected"].reverse()
+                elif mutation == "boundary":
+                    arm["boundary_ties"] = ids[:2]
+                else:
+                    changed["tie_policy"] = "unspecified"
+                raw = canonical(changed)
+                account_budget(raw, digest(raw), ledger, lsha)
+                with self.assertRaisesRegex(ValueError, "frozen ranking"):
+                    account_scores(raw, digest(raw), ledger, lsha, scores)
+
+    def test_unique_score_selection_and_empty_budget(self):
+        args = inputs()
+        ids = sorted(r["event_id"] for r in
+                     json.loads(args[0])["cohorts"][-1]["rows"])
+        scores = {a: {key: i / len(ids) for i, key in enumerate(ids)}
+                  for a in ("baseline", "candidate")}
+        ledger, lsha = account_truth(*args)
+        for k in (0, 2, len(ids)):
+            rank, h = freeze_budget(*args[:3], scores, k)
+            account_scores(rank, h, ledger, lsha, scores)
+        rank, _ = freeze_budget(*args[:3], scores, 2)
+        changed = json.loads(rank)
+        arm = changed["arms"]["candidate"]
+        arm["selected"] = [ids[0], ids[-2]]
+        raw = canonical(changed)
+        account_budget(raw, digest(raw), ledger, lsha)
+        with self.assertRaisesRegex(ValueError, "frozen ranking"):
+            account_scores(raw, digest(raw), ledger, lsha, scores)
 
 
 if __name__ == "__main__":
