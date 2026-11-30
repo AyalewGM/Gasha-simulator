@@ -4,6 +4,7 @@ on:
     paths:
       - 'gasha_simulator/**'
       - 'tests/**'
+      - 'scripts/**'
       - '.github/workflows/fixture-tests.yml'
       - 'requirements-public-export.txt'
   push:
