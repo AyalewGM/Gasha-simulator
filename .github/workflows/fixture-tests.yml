@@ -47,3 +47,21 @@ jobs:
           # No generated row content or fixture artifact is published.
           diff -qr "$scratch/first" "$scratch/second"
           printf 'PUBLIC SCALE repeated_100k_byte_identical=yes\n'
+      - name: Shared 90-day population repeat and resource diagnostic
+        timeout-minutes: 10
+        env:
+          FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          for attempt in first second; do
+            printf 'PUBLIC POPULATION attempt=%s\n' "$attempt"
+            /usr/bin/time -f 'PUBLIC POPULATION elapsed_seconds=%e peak_rss_kib=%M' python -m gasha_simulator.population --output "$scratch/$attempt" --seed 42 --customers 10000 --events 100000 --days 90 --source-sha "$FIXTURE_SOURCE_SHA"
+            printf 'PUBLIC POPULATION logical_output_bytes='
+            du -sb "$scratch/$attempt" | cut -f1
+          done
+          # Full same-source/same-seed byte equality, not a new labeled cohort.
+          # Report aggregate resource diagnostics only; never upload fixtures.
+          diff -qr "$scratch/first" "$scratch/second"
+          printf 'PUBLIC POPULATION repeated_100k_byte_identical=yes\n'
