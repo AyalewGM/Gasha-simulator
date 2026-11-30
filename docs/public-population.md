@@ -23,8 +23,15 @@ The source-only manifest binds full source SHA, config, version, observation
 window, counts and digests. Separate profiles and an empty truth file are kept
 under the private generation root; there is no replay projection or suite
 index. Manifest publication is last after internal hash/count reconciliation
-and fsync. Hashes do not authenticate source origin. No raw fixture artifacts
-should be published; aggregate test diagnostics only.
+and file fsync. The generator syncs the data directory and its parent before
+linking the final manifest without replacement, then syncs the final directory
+before returning success. A reported publication error triggers best-effort
+removal of the producer's own manifest link and pending file. This is not a
+power-loss or crash-recovery guarantee: a failed cleanup or abrupt process
+termination can leave a visible manifest, and consumers must require an
+independently controlled successful-run record, not mere file presence.
+Hashes do not authenticate source origin. No raw fixture artifacts should be
+published; aggregate test diagnostics only.
 
 Tests request the full 10k-customer/90-day/100k-payment population, validate
 account/beneficiary and event/time/count invariants, and verify smaller

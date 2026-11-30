@@ -113,16 +113,35 @@ def _verify_and_sync(path, expected):
 
 def _publish(root, manifest):
     pending = root / ".manifest.pending"
+    final = root / "manifest.json"
+    linked = False
     with pending.open("xb") as stream:
         try:
             stream.write(encoded(manifest))
             stream.flush()
             os.fsync(stream.fileno())
-            os.link(pending, root / "manifest.json")
-        finally:
+            # Persist data-file directory entries and the fresh root before
+            # exposing the no-replace final manifest.
+            _sync_dir(root)
+            _sync_dir(root.parent)
+            os.link(pending, final)
+            linked = True
             pending.unlink()
-    _sync_dir(root)
-    _sync_dir(root.parent)
+            _sync_dir(root)
+        except BaseException as error:
+            # A reported failure is not a successful publication. Remove
+            # only entries created here; never unlink a preexisting final.
+            # Cleanup is best-effort under storage faults, not crash recovery.
+            for path in ((final, pending) if linked else (pending,)):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    error.add_note(f"publication cleanup failed: {cleanup_error}")
+            try:
+                _sync_dir(root)
+            except OSError as cleanup_error:
+                error.add_note(f"publication cleanup sync failed: {cleanup_error}")
+            raise
 
 
 def generate_population(output, config, source_sha):

@@ -130,5 +130,41 @@ class PopulationTests(unittest.TestCase):
             self.assertFalse((failed / "manifest.json").exists())
 
 
+    def test_manifest_sync_failures_do_not_report_success(self):
+        # Simulate a failure at each of the three directory sync boundaries.
+        # At the last boundary the final link already exists; the producer
+        # must report failure and retract its own link where cleanup works.
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            config = PopulationConfig(1, 4, 10, 1)
+            real_sync = population._sync_dir
+            for fail_at in (1, 2, 3):
+                with self.subTest(fail_at=fail_at):
+                    root = parent / str(fail_at)
+                    seen = []
+
+                    def fail_once(path):
+                        seen.append((path, (root / "manifest.json").exists()))
+                        if len(seen) == fail_at:
+                            raise OSError("injected directory sync failure")
+                        real_sync(path)
+
+                    with patch.object(population, "_sync_dir", side_effect=fail_once):
+                        with self.assertRaisesRegex(OSError, "injected directory sync"):
+                            generate_population(root, config, SOURCE)
+                    self.assertEqual(seen[fail_at - 1][1], fail_at == 3)
+                    self.assertFalse((root / "manifest.json").exists())
+                    self.assertFalse((root / ".manifest.pending").exists())
+
+    def test_manifest_no_replace_preserves_existing_final(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            final = root / "manifest.json"
+            final.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                population._publish(root, {"test": "new"})
+            self.assertEqual(final.read_bytes(), b"existing")
+            self.assertFalse((root / ".manifest.pending").exists())
+
 if __name__ == "__main__":
     unittest.main()
