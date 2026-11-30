@@ -8,6 +8,8 @@ import unittest
 from offline_eval.budget import account_budget, freeze_budget
 from offline_eval.freeze_v2 import SPLITS, digest, freeze_projected, project_public_manifests
 from offline_eval.truth_v2 import account_truth
+from offline_eval.uncertainty import account_uncertainty
+from offline_eval.freeze_v2 import canonical
 from test_offline_eval_truth_v2 import inputs
 
 GENERATOR_SHA = "229ec9f8f0a29207347a3ea37eba148a3bfb5dd4"
@@ -133,6 +135,68 @@ class CrossPRPublicTests(unittest.TestCase):
                     self.assertEqual(len(arm["fraud_episodes_by_family"]),7)
                     self.assertTrue(all(x["eligible"] == positives//7
                         for x in arm["fraud_episodes_by_family"].values()))
+            # The loop ends at the pinned held-out test cohort. Use the same
+            # frozen selections and protected ledger, never re-rank draws.
+            strata = (root/"test"/"strata.jsonl").read_bytes()
+            args = [frozen,fsha,ranking,rsha,ledger,lsha,manifests["test"],
+                    MANIFESTS["test"],strata]
+            raw, sha = account_uncertainty(*args, replicates=200)
+            self.assertEqual((raw,sha), account_uncertainty(*args, replicates=200))
+            u = json.loads(raw)
+            self.assertEqual(u["support_status"], "SUPPORTED_PUBLIC_DESIGN")
+            self.assertEqual(len(u["units_by_stratum"]), 15)
+            for family in report["arms"]["baseline"]["fraud_episodes_by_family"]:
+                for stratum in ("exact_indicator_match","overlap"):
+                    self.assertEqual(u["units_by_stratum"][family+"/"+stratum],5)
+            self.assertEqual(u["metrics"]["alert_rate_delta"]["observed"],0)
+            self.assertEqual(u["metrics"]["known_recall_delta"]["observed"],
+                (report["arms"]["candidate"]["tp"]-report["arms"]["baseline"]["tp"])/70)
+            self.assertEqual(u["metrics"]["known_fpr_delta"]["observed"],
+                (report["arms"]["candidate"]["fp"]-report["arms"]["baseline"]["fp"])/70)
+            self.assertNotIn("pair_id",raw.decode())
+            self.assertNotIn("episode_id",raw.decode())
+            with self.assertRaises(ValueError):
+                account_uncertainty(*args[:-1],strata+b" ",replicates=200)
+            with self.assertRaises(ValueError):
+                account_uncertainty(*args,replicates=0)
+            # Identical frozen arms have no supported sampling interval.
+            same_scores = {"baseline":scores["baseline"],"candidate":scores["baseline"]}
+            same_rank,same_sha = freeze_budget(frozen,fsha,"test",same_scores,20)
+            same = json.loads(account_uncertainty(frozen,fsha,same_rank,same_sha,
+                ledger,lsha,manifests["test"],MANIFESTS["test"],strata,replicates=200)[0])
+            self.assertTrue(all(v["observed"] == 0 and v["interval"] is None
+                and v["status"] == "NOT_EVALUABLE" for v in same["metrics"].values()))
+            # Rehash a malformed public test manifest and every dependent
+            # artifact to ensure semantic validation is not just a hash check.
+            def rebound(stratum_rows):
+                changed = b"".join(map(canonical,stratum_rows))
+                manifest = json.loads(manifests["test"])
+                manifest["files"]["strata.jsonl"] = dict(sha256=digest(changed),rows=len(stratum_rows))
+                manifest["dataset_digest"] = digest(canonical(dict(
+                    dataset_id=manifest["dataset_id"],files=manifest["files"])))
+                mb = canonical(manifest)
+                mh = digest(mb)
+                fb = json.loads(frozen)
+                fb["cohorts"][-1]["manifest_sha256"] = mh
+                fb = canonical(fb)
+                fh = digest(fb)
+                rb = json.loads(ranking)
+                rb.update(manifest_sha256=mh,frozen_sha256=fh)
+                rb = canonical(rb)
+                tb = json.loads(ledger)
+                tb.update(manifest_sha256=mh,frozen_sha256=fh)
+                tb = canonical(tb)
+                return [fb,fh,rb,digest(rb),tb,digest(tb),mb,mh,changed]
+            rows = [json.loads(line) for line in strata.splitlines()]
+            with self.assertRaisesRegex(ValueError,"missing protected"):
+                account_uncertainty(*rebound(rows[:-1]),replicates=200)
+            with self.assertRaisesRegex(ValueError,"invalid protected pair"):
+                account_uncertainty(*rebound(rows+[rows[0]]),replicates=200)
+            wrong = [dict(row) for row in rows]
+            wrong[0]["pair_id"] = next(row["pair_id"] for row in wrong
+                if row["pair_id"] != wrong[0]["pair_id"])
+            with self.assertRaisesRegex(ValueError,"pair must link"):
+                account_uncertainty(*rebound(wrong),replicates=200)
             # Only aggregate provenance, no labels, scores, seeds or metrics in CI logs.
             print("CROSS-PR PUBLIC RECONCILIATION:", json.dumps(dict(
                 generator_sha=GENERATOR_SHA,evaluator_sha=evaluator_sha,
