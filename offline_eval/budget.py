@@ -56,6 +56,64 @@ def _ratio(n, d):
     return n / d if d else None
 
 
+# PO #198: reporting-only mapping. Neither this mapping nor the protected
+# truth ledger is available to ranking or feature construction.
+FAMILY_UC = {"ATO-01": "UC-01", "ATO-02": "UC-01",
+             "MM-01": "UC-02", "MM-02": "UC-02", "MM-03": "UC-02",
+             "APP-01": "UC-03", "APP-02": "UC-03"}
+
+
+def _target_slice(positives, negatives, selections):
+    """Confusion and paired deltas on mature targets at the original global K."""
+    arms = {}
+    for name in ARMS:
+        selected = selections[name]
+        tp, fp = len(positives & selected), len(negatives & selected)
+        fn, tn = len(positives) - tp, len(negatives) - fp
+        arms[name] = dict(tp=tp, fp=fp, tn=tn, fn=fn,
+                          recall=_ratio(tp, len(positives)),
+                          fpr=_ratio(fp, len(negatives)),
+                          fnr=_ratio(fn, len(positives)),
+                          conditional_known_precision=_ratio(tp, tp+fp),
+                          f1=_ratio(2*tp, 2*tp+fp+fn))
+    a, b = (selections[name] for name in ARMS)
+    paired = {label: dict(both=len(ids & a & b),
+                          baseline_only=len(ids & (a-b)),
+                          candidate_only=len(ids & (b-a)),
+                          neither=len(ids - (a | b)))
+              for label, ids in ((LABELS[0], positives), (LABELS[1], negatives))}
+    delta = {key: (arms["candidate"][key] - arms["baseline"][key]
+                   if arms["candidate"][key] is not None and
+                   arms["baseline"][key] is not None else None)
+             for key in ("recall", "fpr", "fnr", "conditional_known_precision", "f1")}
+    # These are descriptive paired point differences, not sampling inference.
+    return dict(mature_positives=len(positives), mature_negatives=len(negatives),
+                arms=arms, paired=paired, candidate_minus_baseline=delta,
+                uncertainty_status="NOT_EVALUABLE")
+
+
+def _target_breakdown(rows, selections):
+    families = {family: (set(), set()) for family in FAMILY_UC}
+    for event, row in rows.items():
+        family, label = row["scenario_id"], row["label"]
+        if family is not None and family not in FAMILY_UC:
+            raise ValueError("unrecognized protected scenario")
+        if label == "unknown":
+            continue
+        if family is None:
+            raise ValueError("mature target missing protected scenario")
+        families[family][LABELS.index(label)].add(event)
+    ucs = {uc: (set(), set()) for uc in sorted(set(FAMILY_UC.values()))}
+    for family, (positives, negatives) in families.items():
+        ucs[FAMILY_UC[family]][0].update(positives)
+        ucs[FAMILY_UC[family]][1].update(negatives)
+    return dict(
+        by_family={f: _target_slice(*ids, selections) for f, ids in families.items()},
+        by_uc={uc: _target_slice(*ids, selections) for uc, ids in ucs.items()},
+        scope="mature target events only; original global K; unknown/context workload global only",
+        uncertainty_scope="descriptive paired differences only; subgroup intervals not computed")
+
+
 def account_budget(ranking, expected_ranking_sha, ledger, expected_ledger_sha):
     """Join frozen selections to mature truth without changing alert budget."""
     r = _bound(ranking, expected_ranking_sha)
@@ -125,9 +183,9 @@ def account_budget(ranking, expected_ranking_sha, ledger, expected_ledger_sha):
     # Shared unknowns cancel: the same event cannot resolve differently by arm.
     d = paired[LABELS[0]]["candidate_only"] - paired[LABELS[0]]["baseline_only"]
     uc, ub = paired["unknown"]["candidate_only"], paired["unknown"]["baseline_only"]
-    raw = canonical(dict(version="public-budget-accounting/2", ranking_sha256=expected_ranking_sha,
+    raw = canonical(dict(version="public-budget-accounting/3", ranking_sha256=expected_ranking_sha,
                          truth_sha256=expected_ledger_sha, counts=counts, budget=k, arms=arms,
-                         paired=paired,
+                         paired=paired, target_breakdown=_target_breakdown(rows, selected_by_arm),
                          mature_known_metric_scope="recall, fpr, fnr, f1 and conditional precision use mature known labels only",
                          candidate_minus_baseline_operational_precision_bounds=[
                              _ratio(d-ub,k), _ratio(d+uc,k)],

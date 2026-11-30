@@ -94,6 +94,60 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(r["arms"]["candidate"]["fraud_episodes_by_family"]["APP-01"]["detected"], 1)
 
 
+    def test_global_equal_budget_can_hide_opposite_uc_failures(self):
+        # Constructed counterexample from Fraud Intelligence #7265964369.
+        # No fit, observed accuracy, or per-scenario reranking.
+        from uuid import UUID
+        f = json.loads(self.args[0])
+        cohort = f["cohorts"][-1]
+        rows = []
+        for i, (family, label) in enumerate(
+                [(family, label) for family in ("ATO-01", "MM-01")
+                 for label in ("confirmed_fraud", "confirmed_legitimate")
+                 for _ in range(10)] + [(None, "unknown"), ("APP-01", "unknown")]):
+            key = str(UUID(int=i+1))
+            rows.append(dict(event_id=key, episode_id=key,
+                             scenario_id=family, label=label))
+        cohort["rows"] = [dict(event_id=r["event_id"]) for r in rows]
+        frozen = canonical(f)
+        fh = digest(frozen)
+        # Baseline selects ATO fraud and MM controls; candidate reverses.
+        a = {r["event_id"]: int(i < 10 or 30 <= i < 40)
+             for i,r in enumerate(rows)}
+        b = {r["event_id"]: int(10 <= i < 30) for i,r in enumerate(rows)}
+        ranking, rh = freeze_budget(frozen, fh, "test",
+                                    dict(baseline=a,candidate=b), 20)
+        ledger = json.loads(self.ledger)
+        ledger.update(frozen_sha256=fh, eligible=len(rows), rows=rows,
+                      counts=dict(confirmed_fraud=20, confirmed_legitimate=20, unknown=2))
+        raw = canonical(ledger)
+        result = json.loads(account_budget(ranking,rh,raw,digest(raw))[0])
+        for arm in result["arms"].values():
+            self.assertEqual((arm["tp"],arm["fp"],arm["tn"],arm["fn"]), (10,10,10,10))
+            self.assertEqual((arm["recall"],arm["fpr"]), (.5,.5))
+        breakdown = result["target_breakdown"]
+        for family, uc, delta in (("ATO-01","UC-01",-1),("MM-01","UC-02",1)):
+            item = breakdown["by_family"][family]
+            self.assertEqual(item,breakdown["by_uc"][uc])
+            self.assertEqual((item["mature_positives"],item["mature_negatives"]),(10,10))
+            self.assertEqual(item["candidate_minus_baseline"]["recall"],delta)
+            self.assertEqual(item["candidate_minus_baseline"]["fpr"],-delta)
+            self.assertEqual(item["paired"]["confirmed_fraud"]["baseline_only"],10 if delta < 0 else 0)
+            self.assertEqual(item["uncertainty_status"],"NOT_EVALUABLE")
+        missing = breakdown["by_uc"]["UC-03"]
+        self.assertEqual((missing["mature_positives"],missing["mature_negatives"]),(0,0))
+        self.assertIsNone(missing["candidate_minus_baseline"]["recall"])
+        self.assertIsNone(missing["arms"]["baseline"]["fpr"])
+        # Unknown targets cannot inflate family denominators. Even rehashed
+        # missing or invented mature family metadata must fail closed.
+        for family in (None,"INVENTED"):
+            changed = json.loads(raw)
+            changed["rows"][0]["scenario_id"] = family
+            changed = canonical(changed)
+            with self.assertRaises(ValueError):
+                account_budget(ranking,rh,changed,digest(changed))
+
+
 @unittest.skipUnless(os.environ.get("PUBLIC_GENERATOR_SHA"), "pinned cross-PR generator required")
 class CrossPRPublicTests(unittest.TestCase):
     def test_joint_suite_actual_bytes(self):
@@ -135,6 +189,14 @@ class CrossPRPublicTests(unittest.TestCase):
                     self.assertEqual(len(arm["fraud_episodes_by_family"]),7)
                     self.assertTrue(all(x["eligible"] == positives//7
                         for x in arm["fraud_episodes_by_family"].values()))
+                for level in ("by_family", "by_uc"):
+                    slices = report["target_breakdown"][level].values()
+                    self.assertEqual(sum(x["mature_positives"] for x in slices),positives)
+                    self.assertEqual(sum(x["mature_negatives"] for x in slices),positives)
+                    for name in ("baseline","candidate"):
+                        for metric in ("tp","fp","tn","fn"):
+                            self.assertEqual(sum(x["arms"][name][metric] for x in slices),
+                                             report["arms"][name][metric])
             # The loop ends at the pinned held-out test cohort. Use the same
             # frozen selections and protected ledger, never re-rank draws.
             strata = (root/"test"/"strata.jsonl").read_bytes()
