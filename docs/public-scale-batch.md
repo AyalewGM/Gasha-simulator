@@ -21,8 +21,11 @@ Run only in a disposable fictional-only environment, with a new output path.
 The CLI allows up to 10 shards (100k events); automated regression exercises two
 shards twice, verifies hashes and disjoint group/entity/event identities, and
 checks incomplete/invalid batches, partial index writes and corrupt shards.
-The Linux CI stress step requests ten independent shards once, reports aggregate
-counts, digest, elapsed time, peak process RSS and logical output bytes; these
+The Linux CI stress step requests ten independent shards twice at the same
+source SHA and seed in separate fresh roots, compares all output files and
+directories byte-for-byte, and reports aggregate counts, digest, elapsed time,
+peak process RSS and logical output bytes for each run. A mismatch fails CI;
+no fixture rows or artifacts are published. These
 are generation diagnostics only when the step actually passes, not throughput
 of the installed fraud platform or an independent benchmark. No cross-shard
 ordering, single 10k-customer population, 1M events, eighth scenario, network
