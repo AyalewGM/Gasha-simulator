@@ -96,14 +96,33 @@ def _publish_index(root, batch):
     # is never a completion marker. A hard crash can leave that name behind.
     temporary = root / ".batch.json.pending"
     final = root / "batch.json"
-    with temporary.open("xb") as stream:
-        try:
+    created = linked = False
+    try:
+        with temporary.open("xb") as stream:
+            created = True
             _write_index(stream, batch)
-            os.link(temporary, final)
-        finally:
-            temporary.unlink()
-    _sync_directory(root)
-    _sync_directory(root.parent)
+        # Persist the shard entries and the fresh root before publishing.
+        _sync_directory(root)
+        _sync_directory(root.parent)
+        os.link(temporary, final)
+        linked = True
+        temporary.unlink()
+        _sync_directory(root)
+    except BaseException as error:
+        # Retract only this invocation's entries; preserve a preexisting final
+        # or pending file. Cleanup is best effort, not crash recovery.
+        for path, owned in ((final, linked), (temporary, created)):
+            if owned:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    error.add_note(f"batch publication cleanup failed: {cleanup_error}")
+        if created:
+            try:
+                _sync_directory(root)
+            except OSError as cleanup_error:
+                error.add_note(f"batch publication cleanup sync failed: {cleanup_error}")
+        raise
 
 
 def generate_batch(output, base_seed, shards, source_sha):
