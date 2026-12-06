@@ -41,8 +41,28 @@ jobs:
       - run: test "$(git -C _public_generator rev-parse HEAD)" = "$PUBLIC_GENERATOR_SHA"
         env:
           PUBLIC_GENERATOR_SHA: 229ec9f8f0a29207347a3ea37eba148a3bfb5dd4
-      - run: python -m unittest discover -s tests -p 'test_offline_eval*.py' -v
+      - name: Run evaluator with verified pinned generator imports
+        run: |
+          python -P - <<'PY'
+          from pathlib import Path
+          import sys
+          import unittest
+          import gasha_simulator.mixed
+          import offline_eval.freeze_v2
+
+          workspace = Path.cwd().resolve()
+          generator_root = workspace / "_public_generator" / "gasha_simulator"
+          for name, module in tuple(sys.modules.items()):
+              if name == "gasha_simulator" or name.startswith("gasha_simulator."):
+                  origin = getattr(module, "__file__", None)
+                  if not origin or not Path(origin).resolve().is_relative_to(generator_root):
+                      raise SystemExit(f"Generator import not from pinned checkout: {name}: {origin}")
+          if not Path(offline_eval.freeze_v2.__file__).resolve().is_relative_to(workspace / "offline_eval"):
+              raise SystemExit("Evaluator import not from evaluator checkout")
+          print("Verified pinned generator import origins", flush=True)
+          unittest.main(module=None, argv=["unittest", "discover", "-s", "tests", "-p", "test_offline_eval*.py", "-v"])
+          PY
         env:
-          PYTHONPATH: _public_generator
+          PYTHONPATH: ${{ github.workspace }}/_public_generator:${{ github.workspace }}
           PUBLIC_GENERATOR_SHA: 229ec9f8f0a29207347a3ea37eba148a3bfb5dd4
           EVALUATOR_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
