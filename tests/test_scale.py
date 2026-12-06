@@ -88,6 +88,63 @@ class PublicScaleTests(unittest.TestCase):
                 _publish_index(root, {"version": "replacement"})
             self.assertEqual((root / "batch.json").read_bytes(), original)
 
+    def test_directory_sync_failures_retract_owned_completion_marker(self):
+        from gasha_simulator.scale import _sync_directory
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            for fault_at in (1, 2, 3):
+                with self.subTest(fault_at=fault_at):
+                    root = parent / str(fault_at)
+                    root.mkdir()
+                    calls = []
+                    failure = OSError("injected directory sync failure")
+
+                    def fail_once(path):
+                        calls.append(path)
+                        if len(calls) == fault_at:
+                            # The final is exposed only at the third sync.
+                            self.assertEqual((root / "batch.json").exists(), fault_at == 3)
+                            raise failure
+                        _sync_directory(path)
+
+                    with patch("gasha_simulator.scale._sync_directory", side_effect=fail_once):
+                        with self.assertRaises(OSError) as caught:
+                            _publish_index(root, {"version": "test"})
+                    self.assertIs(caught.exception, failure)
+                    self.assertEqual(calls[:fault_at], [root, parent, root][:fault_at])
+                    self.assertFalse((root / "batch.json").exists())
+                    self.assertFalse((root / ".batch.json.pending").exists())
+
+    def test_preexisting_pending_and_final_are_not_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            final = root / "batch.json"
+            pending = root / ".batch.json.pending"
+            final.write_bytes(b"original final")
+            pending.write_bytes(b"original pending")
+            with self.assertRaises(FileExistsError):
+                _publish_index(root, {"version": "test"})
+            self.assertEqual(final.read_bytes(), b"original final")
+            self.assertEqual(pending.read_bytes(), b"original pending")
+            pending.unlink()
+            with self.assertRaises(FileExistsError):
+                _publish_index(root, {"version": "test"})
+            self.assertEqual(final.read_bytes(), b"original final")
+            self.assertFalse(pending.exists())
+
+    def test_cleanup_failure_preserves_original_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            failure = OSError("original sync error")
+            with patch("gasha_simulator.scale._sync_directory",
+                       side_effect=[failure, OSError("cleanup sync error")]):
+                with self.assertRaises(OSError) as caught:
+                    _publish_index(root, {"version": "test"})
+            self.assertIs(caught.exception, failure)
+            self.assertIn("cleanup sync error", " ".join(failure.__notes__))
+            self.assertFalse((root / "batch.json").exists())
+            self.assertFalse((root / ".batch.json.pending").exists())
+
     def test_corrupt_shard_rejected_before_index_publication(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
