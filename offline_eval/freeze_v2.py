@@ -208,6 +208,9 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
                     or not start <= occurred <= available < end or key in used_events):
                 raise ValueError("unsupported or duplicate event")
             entities = {_uuid(e[name]) for name in IDENTITIES}
+            if (suite_version == "offline-mixed-public-2.3.0"
+                    and e["debit_account_id"] == e["credit_account_id"]):
+                raise ValueError("same debit and credit account in mixed fixture")
             used_events.add(key)
             events[key] = (e, occurred, available, entities)
         assignments = {}
