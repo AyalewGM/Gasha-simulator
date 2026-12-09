@@ -9,6 +9,7 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 import re
+from uuid import UUID
 
 from .contract import _json, _object, _time, _uuid
 
@@ -208,6 +209,16 @@ def _freeze_projected(cohorts, expected_projection_digests, expected_source_sha,
                     or not start <= occurred <= available < end or key in used_events):
                 raise ValueError("unsupported or duplicate event")
             entities = {_uuid(e[name]) for name in IDENTITIES}
+            if suite_version == "offline-mixed-public-2.3.0":
+                # Replay requires canonical UTC payment timestamps and UUIDv5
+                # identities, in addition to distinct debit/credit accounts.
+                if any(UUID(e[name]).version != 5 for name in ("event_id", *IDENTITIES)):
+                    raise ValueError("non-v5 payment identity in mixed fixture")
+                if (occurred.isoformat() != e["event_time"]
+                        or available.isoformat() != e["available_at"]):
+                    raise ValueError("noncanonical payment timestamp in mixed fixture")
+                if e["debit_account_id"] == e["credit_account_id"]:
+                    raise ValueError("same debit and credit account in mixed fixture")
             used_events.add(key)
             events[key] = (e, occurred, available, entities)
         assignments = {}

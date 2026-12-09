@@ -11,7 +11,7 @@ SHA = "a" * 40
 
 
 def uid(n):
-    return str(UUID(int=n))
+    return str(UUID(int=n, version=5))
 
 
 def fixtures(mutate=None):
@@ -135,6 +135,58 @@ class FreezeTests(unittest.TestCase):
             freeze(*data_with_extra(cross=True), SHA)
         with self.assertRaisesRegex(ValueError, "group entities"):
             freeze(*data_with_extra(omit=True), SHA)
+
+    def test_mixed_payment_rejected_even_with_rebound_manifest(self):
+        # Replay admits only distinct debit/credit accounts for public 2.3.
+        # Construct a matching evaluator projection with valid digests and
+        # retain the unused credit identity as a legitimate dormant member.
+        def mixed_data(change=None):
+            def mutate(split, m, events, groups):
+                if change and split == "test":
+                    change(events, groups)
+            data, hashes = fixtures(mutate)
+            for split, (raw, events, groups) in list(data.items()):
+                m = json.loads(raw)
+                m["generator_version"] = "offline-mixed-public-2.3.0"
+                for name in ("strata.jsonl", "journeys.jsonl"):
+                    m["files"][name] = dict(sha256="e"*64, rows=1)
+                m["dataset_digest"] = digest(canonical(
+                    dict(dataset_id=m["dataset_id"], files=m["files"])))
+                raw = canonical(m)
+                data[split] = (raw, events, groups)
+                hashes[split] = digest(raw)
+            p = project_public_manifests(
+                {s: data[s][0] for s in SPLITS}, hashes, SHA)
+            return ({s: (p[s], data[s][1], data[s][2]) for s in SPLITS},
+                    {s: digest(p[s]) for s in SPLITS})
+
+        raw, _ = freeze_projected(*mixed_data(), SHA, "d"*40)
+        self.assertEqual(sum(len(c["rows"]) for c in json.loads(raw)["cohorts"]), 12)
+
+        def self_payment(events, groups):
+            events[0]["credit_account_id"] = events[0]["debit_account_id"]
+        with self.assertRaisesRegex(ValueError, "same debit and credit"):
+            freeze_projected(*mixed_data(self_payment), SHA, "d"*40)
+
+        for name in ("event_id", "debit_customer_id", "debit_account_id",
+                     "credit_account_id", "device_id", "session_id"):
+            with self.subTest(non_v5=name):
+                def invalid_identity(events, groups):
+                    replacement = str(UUID(int=9999))
+                    events[0][name] = replacement
+                    if name == "event_id":
+                        groups[0]["event_ids"][0] = replacement
+                    else:
+                        groups[0]["entity_ids"].append(replacement)
+                with self.assertRaisesRegex(ValueError, "non-v5 payment identity"):
+                    freeze_projected(*mixed_data(invalid_identity), SHA, "d"*40)
+
+        for name in ("event_time", "available_at"):
+            with self.subTest(noncanonical_time=name):
+                def invalid_time(events, groups):
+                    events[0][name] = events[0][name].replace("+00:00", "Z")
+                with self.assertRaisesRegex(ValueError, "noncanonical payment timestamp"):
+                    freeze_projected(*mixed_data(invalid_time), SHA, "d"*40)
 
     def test_unassigned_context_rejected(self):
         def mutate(split, m, events, groups):
